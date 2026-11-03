@@ -30,21 +30,52 @@ library ERC20Helper {
         require(success, "SwaptoX: ETH transfer failed");
     }
 
-    /// @dev Restricts raw permit calldata to known permit selectors
-    ///      (0xd505accf or 0x8fcbaf0c) to prevent arbitrary token calls.
-    function permit(address token, bytes calldata permitData) internal {
-        require(permitData.length >= 4, "SwaptoX: invalid permit");
+    /// @dev Executes supported Permit methods.
+    ///      Validates the selector, owner and spender before calling the token.
+    ///      Failed Permit calls are intentionally ignored because the user
+    ///      may already have sufficient allowance.
+    function permit(address user, address token, bytes calldata permitData) internal {
+        require(permitData.length >= 68,"SwaptoX: INVALID_PERMIT");
+
         bytes4 selector;
+        uint256 ownerWord;
+        uint256 spenderWord;
+
         assembly {
-            selector := and(
-                calldataload(permitData.offset),
-                0xffffffff00000000000000000000000000000000000000000000000000000000
+            selector := calldataload(permitData.offset)
+            ownerWord := calldataload(
+                add(permitData.offset, 4)
+            )
+            spenderWord := calldataload(
+                add(permitData.offset, 36)
             )
         }
-        require(selector == 0xd505accf || selector == 0x8fcbaf0c, "SwaptoX: SELECTOR_FAILED");
-        bytes memory callData = permitData;
-        (bool ok,) = token.call(callData);
-        (ok); //Regardless of whether `ok` is true or false, execution proceeds; ultimately, `safeTransferFrom` serves as the final safeguard.
+
+        // Only allow explicitly supported Permit methods.
+        require(
+            selector == 0xd505accf ||
+            selector == 0x8fcbaf0c ||
+            selector == 0x9fd5a6cf,
+            "SwaptoX: SELECTOR_FAILED"
+        );
+
+        // Validate standard ABI address encoding.
+        require(
+            ownerWord >> 160 == 0 &&
+            spenderWord >> 160 == 0,
+            "SwaptoX: INVALID_ADDRESS_ENCODING"
+        );
+
+        address owner = address(uint160(ownerWord));
+        address spender = address(uint160(spenderWord));
+
+        require(owner == user, "SwaptoX: INVALID_OWNER");
+        require(spender == address(this), "SwaptoX: INVALID_SPENDER");
+
+        // Permit failure is intentionally ignored.
+        // safeTransferFrom later serves as the final allowance safeguard.
+        (bool ok,) = token.call(permitData);
+        (ok);
     }
 
     /// @dev Returns 0 if staticcall fails or the returned data is shorter than expected. 
@@ -400,7 +431,7 @@ interface IWETH {
 }
 
 interface SwapExecutor {
-    function entered(address sender, address tokenIn, uint256 amountMinOut, bytes calldata data, address recipient) external;
+    function entered(address sender, address tokenIn, address tokenOut, bytes calldata data, address recipient) external;
 }
 
 contract SwaptoXRouter is OwnerContract, InviterContract {
@@ -467,7 +498,7 @@ contract SwaptoXRouter is OwnerContract, InviterContract {
         SwapExecutor(_toAddress).entered(
             msg.sender,
             tokenIn,
-            amountMinOut,
+            tokenOut,
             data,
             recipient
         );
@@ -561,7 +592,7 @@ contract SwaptoXRouter is OwnerContract, InviterContract {
         } else {
             require(msg.value == 0, "SwaptoX: no ETH allowed for ERC20 input");
             if (desc.permitData.length > 0) {
-                ERC20Helper.permit(desc.tokenIn, desc.permitData);
+                ERC20Helper.permit(msg.sender, desc.tokenIn, desc.permitData);
             }
             realInput = safetyTransferIn(desc.tokenIn, desc.amountIn);
 
