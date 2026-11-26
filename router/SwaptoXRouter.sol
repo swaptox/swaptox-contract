@@ -78,11 +78,9 @@ library ERC20Helper {
         (ok);
     }
 
-    /// @dev Returns 0 if staticcall fails or the returned data is shorter than expected. 
-    /// No revert to ensure compatibility.
     function balanceOf(address token, address account) internal view returns (uint256) {
         (bool success, bytes memory data) = token.staticcall(abi.encodeWithSelector(0x70a08231, account));
-        if (!success || data.length < 32) return 0;
+        if (!success || data.length < 32) revert("SwaptoX: BOF");
         return abi.decode(data, (uint256));
     }
 
